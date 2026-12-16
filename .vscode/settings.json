@@ -1,0 +1,8 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}/backend/.venv/bin/python",
+  "python.testing.unittestEnabled": true,
+  "python.testing.unittestArgs": ["-v", "-s", "backend/routing/tests", "-t", "backend"],
+  "editor.formatOnSave": true,
+  "[python]": { "editor.tabSize": 4 },
+  "[javascript][javascriptreact][css][json]": { "editor.tabSize": 2 }
+}
