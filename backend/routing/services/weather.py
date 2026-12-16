@@ -1,6 +1,6 @@
 """Hourly forecasts from Open-Meteo (free, no API key).
 
-One request returns ~10 days of hourly data for up to 100 locations, which is
+One request returns hourly data for up to ~80 locations, which is
 what lets us score every checkpoint, the heatmap and the departure advisor from
 a single round of calls: we fetch the whole forecast once and then index into it
 for whatever arrival time we need.
@@ -8,6 +8,7 @@ for whatever arrival time we need.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
@@ -19,10 +20,18 @@ from .cache import TTLCache
 
 log = logging.getLogger(__name__)
 
-API_URL = "https://api.open-meteo.com/v1/forecast"
+# Optional paid key (OPEN_METEO_API_KEY) moves us to Open-Meteo's dedicated endpoint, which has no
+# shared-IP rate limits. The free endpoint works fine without it.
+_API_KEY = os.environ.get("OPEN_METEO_API_KEY", "").strip()
+API_URL = (
+    "https://customer-api.open-meteo.com/v1/forecast"
+    if _API_KEY
+    else "https://api.open-meteo.com/v1/forecast"
+)
+MAX_ATTEMPTS = 5
 HOURLY_VARS = "temperature_2m,wind_speed_10m,wind_gusts_10m,rain,showers,snowfall,weather_code"
 CHUNK_SIZE = 80
-MAX_WORKERS = 4
+MAX_WORKERS = 2
 
 _cache = TTLCache(ttl_s=20 * 60)
 
@@ -124,16 +133,22 @@ def _fetch_chunk(session: requests.Session, chunk: list[tuple[float, float]]) ->
         "timeformat": "unixtime",
         "timezone": "auto",
         "past_days": 1,
-        "forecast_days": 10,
+        "forecast_days": 5,
     }
+    if _API_KEY:
+        params["apikey"] = _API_KEY
     last_err: Exception | None = None
-    for attempt in range(3):
+    for attempt in range(MAX_ATTEMPTS):
+        wait = float(2**attempt)  # 1, 2, 4, 8 ... seconds between attempts
         try:
             resp = session.get(API_URL, params=params, timeout=30)
             if resp.status_code == 400:
                 reason = resp.json().get("reason", "bad request") if resp.content else "bad request"
                 raise _BadRequest(f"Open-Meteo rejected the request: {reason}")
             if resp.status_code == 429 or resp.status_code >= 500:
+                retry_after = getattr(resp, "headers", {}).get("Retry-After", "")
+                if str(retry_after).isdigit():
+                    wait = max(wait, min(float(retry_after), 10.0))
                 raise WeatherError(f"Open-Meteo returned HTTP {resp.status_code}")
             resp.raise_for_status()
             data = resp.json()
@@ -146,7 +161,8 @@ def _fetch_chunk(session: requests.Session, chunk: list[tuple[float, float]]) ->
         except (requests.RequestException, WeatherError, KeyError, ValueError) as exc:
             last_err = exc
             log.warning("weather chunk failed (attempt %s): %s", attempt + 1, exc)
-            time.sleep(0.8 * (attempt + 1))
+            if attempt < MAX_ATTEMPTS - 1:
+                time.sleep(wait)
     raise WeatherError(f"Could not load the weather forecast ({last_err}). Try again in a moment.")
 
 

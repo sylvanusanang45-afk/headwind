@@ -24,6 +24,6 @@ class AnalyzeSerializer(serializers.Serializer):
         now = timezone.now()
         if value < now - timedelta(hours=6):
             raise serializers.ValidationError("Departure can't be more than 6 hours in the past.")
-        if value > now + timedelta(days=7):
-            raise serializers.ValidationError("Forecasts only reach about a week ahead. Pick an earlier departure.")
+        if value > now + timedelta(days=3):
+            raise serializers.ValidationError("The forecast only reaches about three days ahead. Pick an earlier departure.")
         return value
