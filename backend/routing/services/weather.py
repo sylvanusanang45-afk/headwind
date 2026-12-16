@@ -1,4 +1,4 @@
-"""Hourly forecasts from Open-Meteo (free, no API key).
+"""Hourly forecasts: Open-Meteo first (free, no key), MET Norway as an automatic backup.
 
 One request returns hourly data for up to ~80 locations, which is
 what lets us score every checkpoint, the heatmap and the departure advisor from
@@ -28,7 +28,7 @@ API_URL = (
     if _API_KEY
     else "https://api.open-meteo.com/v1/forecast"
 )
-MAX_ATTEMPTS = 5
+MAX_ATTEMPTS = 3  # then we fall back to MET Norway rather than keep a driver waiting
 HOURLY_VARS = "temperature_2m,wind_speed_10m,wind_gusts_10m,rain,showers,snowfall,weather_code"
 CHUNK_SIZE = 80
 MAX_WORKERS = 2
@@ -42,6 +42,7 @@ WMO_TEXT = {
     56: "Freezing drizzle", 57: "Heavy freezing drizzle",
     61: "Light rain", 63: "Rain", 65: "Heavy rain",
     66: "Freezing rain", 67: "Heavy freezing rain",
+    68: "Sleet", 69: "Heavy sleet",
     71: "Light snow", 73: "Snow", 75: "Heavy snow", 77: "Snow grains",
     80: "Light showers", 81: "Showers", 82: "Violent showers",
     85: "Snow showers", 86: "Heavy snow showers",
@@ -70,7 +71,7 @@ class Sample:
 
 @dataclass(frozen=True)
 class PointForecast:
-    times: tuple[int, ...]  # unix seconds, hourly, UTC
+    times: tuple[int, ...]  # unix seconds, UTC
     wind: tuple[float, ...]
     gust: tuple[float, ...]
     rain: tuple[float, ...]
@@ -79,6 +80,7 @@ class PointForecast:
     code: tuple[int, ...]
     utc_offset_s: int
     tz: str
+    source: str = "Open-Meteo"
 
     def at(self, ts: float) -> Sample:
         """Forecast for the hour nearest to `ts`. Clamps (and flags it) outside the data."""
@@ -139,7 +141,7 @@ def _fetch_chunk(session: requests.Session, chunk: list[tuple[float, float]]) ->
         params["apikey"] = _API_KEY
     last_err: Exception | None = None
     for attempt in range(MAX_ATTEMPTS):
-        wait = float(2**attempt)  # 1, 2, 4, 8 ... seconds between attempts
+        wait = float(2**attempt)  # 1, 2, 4 ... seconds between attempts
         try:
             resp = session.get(API_URL, params=params, timeout=30)
             if resp.status_code == 400:
@@ -179,10 +181,21 @@ def fetch_forecasts(points: list[tuple[float, float]]) -> dict[tuple[float, floa
             missing.append(p)
 
     if missing:
-        chunks = [missing[i : i + CHUNK_SIZE] for i in range(0, len(missing), CHUNK_SIZE)]
-        with requests.Session() as session, ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-            for chunk, forecasts in zip(chunks, pool.map(lambda c: _fetch_chunk(session, c), chunks)):
-                for p, fc in zip(chunk, forecasts):
-                    _cache.set(p, fc)
-                    result[p] = fc
+        try:
+            chunks = [missing[i : i + CHUNK_SIZE] for i in range(0, len(missing), CHUNK_SIZE)]
+            with requests.Session() as session, ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+                for chunk, forecasts in zip(chunks, pool.map(lambda c: _fetch_chunk(session, c), chunks)):
+                    for p, fc in zip(chunk, forecasts):
+                        _cache.set(p, fc)
+                        result[p] = fc
+        except WeatherError as exc:
+            log.warning("Open-Meteo unavailable (%s); falling back to MET Norway", exc)
+
+        still_missing = [p for p in missing if p not in result]
+        if still_missing:
+            from . import weather_metno  # imported late: it imports this module
+
+            for p, fc in weather_metno.fetch_many(still_missing).items():
+                _cache.set(p, fc)
+                result[p] = fc
     return result

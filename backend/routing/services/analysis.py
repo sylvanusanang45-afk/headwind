@@ -335,7 +335,7 @@ def analyze(
             "interval_mi": round(interval_mi, 1),
             "interval_mode": "auto" if str(interval_setting) == "auto" else "manual",
             "truck_speed_factor": truck_factor,
-            "weather_source": "Open-Meteo",
+            "weather_source": " + ".join(sorted({fc.source for fc in forecasts.values()})),
             "generated_at": iso(datetime.now(timezone.utc).timestamp()),
         },
     }
